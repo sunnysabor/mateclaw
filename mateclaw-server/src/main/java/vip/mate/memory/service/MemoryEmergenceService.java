@@ -18,6 +18,9 @@ import vip.mate.agent.prompt.PromptLoader;
 import vip.mate.llm.service.ModelConfigService;
 import vip.mate.llm.model.ModelConfigEntity;
 import vip.mate.memory.MemoryProperties;
+import vip.mate.memory.identity.MemoryScope;
+import vip.mate.memory.archive.MemoryArchiveService;
+import vip.mate.memory.fact.contradiction.ContradictionDetector;
 import vip.mate.memory.model.DreamReportEntity;
 import vip.mate.memory.model.MemoryRecallEntity;
 import vip.mate.memory.repository.DreamReportMapper;
@@ -25,7 +28,14 @@ import vip.mate.workspace.document.WorkspaceFileService;
 import vip.mate.workspace.document.model.WorkspaceFileEntity;
 
 import java.time.LocalDateTime;
-import java.util.*;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -48,9 +58,21 @@ public class MemoryEmergenceService {
     private final ObjectMapper objectMapper;
     private final MemoryRecallService recallService;
     private final DreamReportMapper dreamReportMapper;
-    private final vip.mate.memory.archive.MemoryArchiveService archiveService;
+    private final MemoryArchiveService archiveService;
     private final ApplicationEventPublisher eventPublisher;
-    private final vip.mate.memory.fact.contradiction.ContradictionDetector contradictionDetector;
+    private final ContradictionDetector contradictionDetector;
+
+    private static boolean isDailyNote(String filename) {
+        if (filename == null || !filename.matches("memory/[0-9]{4}-[0-9]{2}-[0-9]{2}\\.md")) {
+            return false;
+        }
+        try {
+            LocalDate.parse(filename.substring(7, 17));
+            return true;
+        } catch (DateTimeParseException e) {
+            return false;
+        }
+    }
 
     /**
      * Legacy signature — delegates to NIGHTLY mode for backward compatibility.
@@ -92,11 +114,16 @@ public class MemoryEmergenceService {
                 ? workspaceFileService.listVisibleFiles(agentId, effectiveOwner)
                 : workspaceFileService.listFiles(agentId);
         List<String> dailyFilenames = allFiles.stream()
+                .filter(file -> MemoryScope.isShared(file.getScope()))
                 .map(WorkspaceFileEntity::getFilename)
-                .filter(f -> f.startsWith("memory/") && f.endsWith(".md"))
+                .filter(MemoryEmergenceService::isDailyNote)
+                .distinct()
                 .sorted(Comparator.reverseOrder())
                 .limit(properties.getEmergenceDayRange())
                 .toList();
+
+        log.debug("[Memory] Dream input selection for agent={}: metadataRows={}, sharedDays={}",
+                agentId, allFiles.size(), dailyFilenames.size());
 
         if (dailyFilenames.isEmpty()) {
             log.info("[Memory] No daily notes found for agent={}, skipping emergence", agentId);
@@ -313,7 +340,7 @@ public class MemoryEmergenceService {
                     .toList();
 
             String timestamp = LocalDateTime.now()
-                    .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
+                    .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
 
             StringBuilder diary = new StringBuilder();
             diary.append("## ").append(timestamp).append(" Dreaming");
