@@ -8,6 +8,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import vip.mate.exception.MateClawException;
 import vip.mate.llm.event.ModelConfigChangedEvent;
+import vip.mate.llm.model.AgentModelPin;
 import vip.mate.llm.model.ModelConfigEntity;
 import vip.mate.llm.repository.ModelConfigMapper;
 
@@ -376,6 +377,14 @@ public class ModelConfigService {
 
     public ModelConfigEntity resolveModel(String agentModelName) {
         if (StringUtils.hasText(agentModelName)) {
+            AgentModelPin pin = AgentModelPin.parse(agentModelName);
+            if (pin != null) {
+                ModelConfigEntity pinned = findAvailableChatModel(pin.provider(), pin.modelName());
+                if (pinned != null) {
+                    return pinned;
+                }
+                return getDefaultModel();
+            }
             ModelConfigEntity entity = modelConfigMapper.selectOne(new LambdaQueryWrapper<ModelConfigEntity>()
                     .eq(ModelConfigEntity::getModelName, agentModelName)
                     .eq(ModelConfigEntity::getEnabled, true)
@@ -385,6 +394,15 @@ public class ModelConfigService {
             }
         }
         return getDefaultModel();
+    }
+
+    /** Agent and conversation pins must resolve to a usable chat model. */
+    public ModelConfigEntity findAvailableChatModel(String provider, String modelName) {
+        ModelConfigEntity model = findEnabledModel(provider, modelName);
+        if (model == null || (model.getModelType() != null && !"chat".equals(model.getModelType()))) {
+            return null;
+        }
+        return isProviderEnabledAndConfigured(provider) ? model : null;
     }
 
     /**

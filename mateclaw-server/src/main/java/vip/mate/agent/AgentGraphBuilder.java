@@ -1,5 +1,7 @@
 package vip.mate.agent;
 
+import vip.mate.observability.AgentObservationService;
+
 import vip.mate.goal.service.GoalDecisionAdapter;
 import vip.mate.planning.service.AgentRoutingDecisionAdapter;
 
@@ -50,6 +52,7 @@ import vip.mate.llm.chatmodel.HttpTimeouts;
 import vip.mate.llm.chatmodel.OpenAiCompatibleChatModelBuilder;
 import vip.mate.llm.chatmodel.ProviderGenerateKwargs;
 import vip.mate.llm.chatmodel.ReasoningEffortResolver;
+import vip.mate.llm.model.AgentModelPin;
 import vip.mate.llm.model.ModelConfigEntity;
 import vip.mate.llm.model.ModelFamily;
 import vip.mate.llm.model.ModelProtocol;
@@ -100,6 +103,8 @@ import java.util.Set;
 @Component
 @RequiredArgsConstructor
 public class AgentGraphBuilder {
+    @Autowired(required = false)
+    private AgentObservationService tracing;
     @Autowired
     private vip.mate.team.service.TeamCoordinatorPolicy coordinatorPolicy;
 
@@ -276,52 +281,15 @@ public class AgentGraphBuilder {
     }
 
     /**
-     * Resolve the model the runtime should use, honouring the precedence
-     * <em>conversation pin &gt; Agent model override &gt; global default</em>.
-     * A conversation pin that no longer resolves to an enabled model (the model
-     * was disabled or deleted after it was picked) silently degrades to the
-     * Agent / global default rather than failing the chat.
-     */
-    private ModelConfigEntity resolveRuntimeBaseModel(String modelProvider, String modelName,
-                                                      String agentModelName) {
-        if (modelProvider != null && !modelProvider.isBlank()
-                && modelName != null && !modelName.isBlank()) {
-            ModelConfigEntity pinned = modelConfigService.findEnabledModel(modelProvider, modelName);
-            if (pinned != null) {
-                return pinned;
-            }
-            log.info("Conversation model pin {}/{} is no longer an enabled model — "
-                    + "falling back to the Agent / global default", modelProvider, modelName);
-        }
-        return modelConfigService.resolveModel(agentModelName);
-    }
-
-    /**
-     * True iff the caller passed a complete (provider, model) pin AND that
-     * pair resolves to an enabled model row. Used by {@link #build} to decide
-     * whether the explicit pick should bypass capability-driven routing.
-     */
-    private boolean pinResolvesToEnabledModel(String modelProvider, String modelName) {
-        if (modelProvider == null || modelProvider.isBlank()
-                || modelName == null || modelName.isBlank()) {
-            return false;
-        }
-        try {
-            return modelConfigService.findEnabledModel(modelProvider, modelName) != null;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    /**
      * True when the Agent declared its own modelName and that name resolved to
      * a real enabled row (rather than silently falling back to the system default).
      */
-    private boolean agentModelOverrideResolved(AgentEntity entity, ModelConfigEntity resolved) {
+    static boolean agentModelOverrideResolved(AgentEntity entity, ModelConfigEntity resolved) {
         if (entity == null || resolved == null) return false;
         String agentModelName = entity.getModelName();
         if (agentModelName == null || agentModelName.isBlank()) return false;
-        return agentModelName.equalsIgnoreCase(resolved.getModelName());
+        AgentModelPin pin = AgentModelPin.parse(agentModelName);
+        return pin != null ? pin.matches(resolved) : agentModelName.equalsIgnoreCase(resolved.getModelName());
     }
 
     /**
@@ -369,19 +337,15 @@ public class AgentGraphBuilder {
         Set<String> boundTools = agentBindingService.getEffectiveToolNames(entity.getId());
         toolSet = toolSet.withAllowedToolsOnly(boundTools); // null = 全局默认
 
-        // Resolve the base model with the precedence: per-conversation pin >
-        // per-Agent model override > global default. resolveRuntimeBaseModel
-        // looks up enabled-only models and silently degrades an unmatched pin /
-        // override to the global default, preserving the legacy behaviour for
-        // Agents and conversations without an explicit choice.
+        // Use one lookup for both model selection and the decision to bypass routing.
         ModelConfigEntity globalDefault;
         boolean explicitPinHonoured;
         boolean agentOverrideHonoured;
         try {
-            explicitPinHonoured = pinResolvesToEnabledModel(modelProvider, modelName);
-            globalDefault = resolveRuntimeBaseModel(modelProvider, modelName, entity.getModelName());
-            agentOverrideHonoured = !explicitPinHonoured
-                    && agentModelOverrideResolved(entity, globalDefault);
+            ModelConfigEntity pinned = modelConfigService.findAvailableChatModel(modelProvider, modelName);
+            explicitPinHonoured = pinned != null;
+            globalDefault = explicitPinHonoured ? pinned : modelConfigService.resolveModel(entity.getModelName());
+            agentOverrideHonoured = !explicitPinHonoured && agentModelOverrideResolved(entity, globalDefault);
         } catch (Exception e) {
             throw new MateClawException("err.agent.no_default_model", "无法构建 Agent：请先在「设置 → 模型」中配置并启用默认模型");
         }
@@ -737,6 +701,8 @@ public class AgentGraphBuilder {
             executor.setProgressContext(progressContext);
             executor.setExecutionEvidenceRecorder(executionEvidenceRecorder);
             executor.setExecutionCheckpoint(executionCheckpoint);
+            executor.setTracing(tracing);
+            streamingHelper.setTracing(tracing);
             // Optional: route child-agent denied-tool audit events through
             // the audit pipeline. Null when audit is not wired (legacy / test).
             if (auditEventService != null) {
@@ -906,6 +872,8 @@ public class AgentGraphBuilder {
             executor.setProgressContext(progressContext);
             executor.setExecutionEvidenceRecorder(executionEvidenceRecorder);
             executor.setExecutionCheckpoint(executionCheckpoint);
+            executor.setTracing(tracing);
+            streamingHelper.setTracing(tracing);
             // Optional: route child-agent denied-tool audit events through
             // the audit pipeline. Null when audit is not wired (legacy / test).
             if (auditEventService != null) {

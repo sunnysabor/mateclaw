@@ -461,12 +461,7 @@
                  back to the global default in ModelConfigService.resolveModel. -->
             <div v-if="!isAcpRuntime" class="form-group">
               <label class="form-label">{{ t('agents.fields.modelName') }}</label>
-              <select v-model="form.modelName" class="form-input">
-                <option value="">{{ t('agents.fields.modelGlobalDefault') }}</option>
-                <option v-for="m in availableModels" :key="m.id" :value="m.modelName">
-                  {{ m.name }} ({{ m.provider }}/{{ m.modelName }})
-                </option>
-              </select>
+              <AgentModelPicker v-model="form.modelName" :models="availableModels" />
               <p class="form-hint">{{ t('agents.fields.modelHint') }}</p>
             </div>
             <div v-if="!isAcpRuntime" class="form-group">
@@ -883,6 +878,8 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onBeforeUnmount, defineAsyncComponent } from 'vue'
+import { selectableModels } from '@/utils/viewerModelProviders'
+import AgentModelPicker from '@/components/agent/AgentModelPicker.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { mcToast } from '@/composables/useMcToast'
@@ -1460,7 +1457,7 @@ const showLiveBadge = computed(() => shouldShowAgentsLiveBadge({
 }))
 let livePollTimer: ReturnType<typeof setInterval> | null = null
 let agentsLoaded = false
-let modelOptionsLoaded = false
+let modelRequest = 0
 let dshDiagnosticsLoaded = false
 
 function setView(next: AgentView) {
@@ -1510,7 +1507,7 @@ watch(view, () => applyViewLoadPlan())
 function applyViewLoadPlan() {
   const plan = planAgentsPageLoads({ view: view.value, isAdmin: isAdminRole.value })
   if (plan.loadRoster) ensureAgentsLoaded()
-  if (plan.loadAgentFormLookups) ensureAgentFormLookupsLoaded()
+  if (plan.loadAgentFormLookups && !dshDiagnosticsLoaded) loadDshDiagnostics()
   if (plan.pollLiveBadge) startLiveBadgePolling()
   else stopLiveBadgePolling()
 }
@@ -1534,9 +1531,8 @@ function ensureAgentsLoaded() {
 
 function ensureAgentFormLookupsLoaded() {
   if (!dshDiagnosticsLoaded) loadDshDiagnostics()
-  // RFC-03 G1: load models once for the per-Agent override dropdown.
-  // Failure is non-fatal — the dropdown just shows only "global default".
-  if (!modelOptionsLoaded) loadAvailableModels()
+  // Refresh on each open so newly enabled models are immediately selectable.
+  void loadAvailableModels()
 }
 
 async function loadAgents() {
@@ -1637,17 +1633,25 @@ function goToChatById(agentId: string | number) {
 }
 
 async function loadAvailableModels() {
+  const request = ++modelRequest
+  availableModels.value = []
+  availableProviders.value = []
   try {
-    const res: any = await modelApi.listEnabled()
-    availableModels.value = (res.data || []).map((m: any) => ({
-      id: m.id,
-      name: m.name,
-      provider: m.provider,
-      modelName: m.modelName,
+    const [models, providers] = await Promise.all([
+      modelApi.listEnabled(),
+      modelApi.listProviderOptions(),
+    ])
+    if (request !== modelRequest) return
+    const options = providers.data || []
+    availableProviders.value = options
+    availableModels.value = selectableModels(options, models.data || []).map(model => ({
+      id: String(model.id),
+      name: model.name,
+      provider: model.provider,
+      modelName: model.modelName,
     }))
-    modelOptionsLoaded = true
   } catch {
-    // Silent — the picker still works (empty list = only "default" option).
+    if (request === modelRequest) mcToast.error(t('agents.messages.modelLoadFailed'))
   }
 }
 
@@ -1804,9 +1808,9 @@ async function openEditModal(agent: Agent) {
   toolBindingSearch.value = ''
   showModal.value = true
 
-  // Load available skills/tools/providers and current bindings in parallel
+  // Load available skills/tools and current bindings in parallel
   try {
-    const [skillsRes, toolsRes, providersRes, boundSkillsRes, boundToolsRes, providerPrefsRes] = await Promise.all([
+    const [skillsRes, toolsRes, boundSkillsRes, boundToolsRes, providerPrefsRes] = await Promise.all([
       // RFC-042: /skills is now paginated; binding dropdown only needs enabled skills,
       // so listEnabled() is both semantically correct and shape-stable (returns array).
       skillApi.listEnabled(),
@@ -1814,20 +1818,12 @@ async function openEditModal(agent: Agent) {
       // tools, with stale/available flags so the picker
       // matches the runtime callback set exactly.
       toolApi.listAvailable(),
-      // Options, not the full provider list: /models is admin-only, and a
-      // workspace member editing an agent would 403 and fail this whole batch.
-      modelApi.listProviderOptions(),
       agentBindingApi.listSkills(agent.id),
       agentBindingApi.listTools(agent.id),
       agentBindingApi.listProviderPreferences(agent.id),
     ])
     availableSkills.value = (skillsRes as any).data || []
     availableTools.value = (toolsRes as any).data || []
-    // Pool of providers the user has actually configured — no point letting an
-    // agent prefer a provider that doesn't exist on this deployment. The
-    // options endpoint already drops unconfigured rows.
-    availableProviders.value = ((providersRes as any).data || [])
-      .map((p: any) => ({ id: p.id, name: p.name }))
     selectedSkillIds.value = ((boundSkillsRes as any).data || [])
       .filter((b: any) => b.enabled)
       .map((b: any) => b.skillId)
