@@ -8,7 +8,7 @@
             <h1 class="mc-page-title">{{ t('agents.title') }}</h1>
             <p class="mc-page-desc">{{ t('agents.desc') }}</p>
           </div>
-          <div class="header-right">
+          <div v-if="canManageAgents" class="header-right">
             <!-- Roster / Live view switch — one team, two states. Admin only.
                  Sits on the header line, level with the New Employee button. -->
             <div v-if="isAdminRole" class="view-switch">
@@ -65,18 +65,18 @@
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
               </svg>
-              <input v-model="searchText" :placeholder="t('agents.search')" class="search-input" />
+              <input v-model="searchText" :placeholder="t(activeFilter === 'teams' ? 'teams.searchRoster' : 'agents.search')" class="search-input" />
             </div>
             <div class="filter-tabs">
-              <button v-for="tab in filterTabs" :key="tab.value" class="filter-tab"
-                :class="{ active: activeFilter === tab.value }" @click="activeFilter = tab.value">
-                {{ t(tab.key) }}
+              <button v-for="tab in visibleFilterTabs" :key="tab.value" class="filter-tab"
+                :class="{ active: activeFilter === tab.value }" @click="selectFilter(tab.value)">
+                {{ t(tab.value === 'all' && !canManageAgents ? 'nav.agents' : tab.key) }}
               </button>
             </div>
           </div>
           <!-- Tag filter (#146): orthogonal to the type/status tabs; click to
                toggle, multi-select narrows by intersection (AND). -->
-          <div v-if="availableTags.length || activeTags.length" class="tag-filter-bar">
+          <div v-if="activeFilter !== 'teams' && (availableTags.length || activeTags.length)" class="tag-filter-bar">
             <span class="tag-filter-bar__label">{{ t('agents.tagFilter.label') }}</span>
             <button v-for="tag in visibleTags" :key="tag" class="tag-filter-chip"
               :class="{ active: activeTags.includes(tag) }" @click="toggleTag(tag)">
@@ -132,7 +132,9 @@
         </section>
 
         <!-- Agent card grid -->
-        <div class="agent-grid" v-if="filteredAgents.length > 0">
+        <EmployeeTeamRoster v-if="activeFilter === 'teams'" :key="workspaceStore.currentWorkspaceId ?? ''"
+          :agents="agents" :search="searchText" :can-create="workspaceStore.isAtLeast('admin')" />
+        <div class="agent-grid" v-else-if="filteredAgents.length > 0">
           <div
             v-for="agent in filteredAgents"
             :key="agent.id"
@@ -179,7 +181,7 @@
                 </svg>
                 {{ t('agents.actions.chat') }}
               </button>
-              <div class="agent-card__overflow">
+              <div v-if="canManageAgents" class="agent-card__overflow">
                 <label class="toggle-switch toggle-switch--sm" :title="t('agents.fields.enabled')">
                   <input type="checkbox" :checked="agent.enabled" @change="toggleAgent(agent)" />
                   <span class="toggle-slider"></span>
@@ -213,8 +215,8 @@
         <div v-else class="empty-state mc-surface-card">
           <div class="empty-icon">🤖</div>
           <h3>{{ t('agents.emptyTitle') }}</h3>
-          <p>{{ t('agents.emptyDesc') }}</p>
-          <button class="btn-primary" @click="openCreateModal">{{ t('agents.newAgent') }}</button>
+          <p v-if="canManageAgents">{{ t('agents.emptyDesc') }}</p>
+          <button v-if="canManageAgents" class="btn-primary" @click="openCreateModal">{{ t('agents.newAgent') }}</button>
         </div>
         </template>
 
@@ -877,6 +879,7 @@
 </template>
 
 <script setup lang="ts">
+import EmployeeTeamRoster from '@/components/agent/EmployeeTeamRoster.vue'
 import { ref, computed, watch, onMounted, onBeforeUnmount, defineAsyncComponent } from 'vue'
 import { selectableModels } from '@/utils/viewerModelProviders'
 import AgentModelPicker from '@/components/agent/AgentModelPicker.vue'
@@ -916,7 +919,7 @@ const AgentGuideEditor = defineAsyncComponent(() => import('./Agents/components/
 const agents = ref<Agent[]>([])
 const teams = ref<AgentTeam[]>([])
 const searchText = ref('')
-const activeFilter = ref('all')
+const activeFilter = ref(route.query.filter === 'teams' ? 'teams' : 'all')
 // Tag filter (#146) — orthogonal to activeFilter; multi-select with AND
 // (intersection) semantics. Empty array = no tag constraint.
 const activeTags = ref<string[]>([])
@@ -1131,6 +1134,7 @@ const dshDiagnostics = ref<Record<string, any> | null>(null)
 // Template selector state
 const showTemplateSelector = ref(false)
 const workspaceStore = useWorkspaceStore()
+const canManageAgents = computed(() => workspaceStore.can('manage:agents'))
 const templateSource = ref<Agent | null>(null)
 function onTemplateSaved() {
   templateSource.value = null
@@ -1144,8 +1148,14 @@ async function onCustomTemplateHired() {
 const templates = ref<any[]>([])
 const applyingTemplate = ref(false)
 
+function selectFilter(value: string) {
+  activeFilter.value = value
+  router.replace({ query: { ...route.query, filter: value === 'teams' ? 'teams' : undefined } })
+}
+
 const filterTabs = [
   { key: 'agents.tabs.all', value: 'all' },
+  { key: 'teams.roster', value: 'teams' },
   { key: 'agents.tabs.react', value: 'react' },
   { key: 'agents.tabs.planExecute', value: 'plan_execute' },
   { key: 'agents.tabs.dsh', value: 'dsh' },
@@ -1153,31 +1163,11 @@ const filterTabs = [
   { key: 'agents.tabs.disabled', value: 'disabled' },
 ]
 
-const managedAcpEndpoints = [
-  { value: 'hermes', label: 'Hermes' },
-  { value: 'codex', label: 'Codex' },
-  { value: 'openclaw', label: 'OpenClaw' },
-]
-const runtimeChoices = computed(() => [
-  {
-    value: 'local',
-    label: t('agents.runtime.localTitle'),
-    description: t('agents.runtime.localDesc'),
-    badge: t('agents.runtime.localBadge'),
-    mark: 'M',
-    external: false,
-  },
-  ...managedAcpEndpoints.map((endpoint) => ({
-    value: endpoint.value,
-    label: endpoint.label,
-    description: t('agents.runtime.externalDesc', { name: endpoint.label }),
-    badge: t('agents.runtime.externalBadge'),
-    mark: endpoint.label.slice(0, 1),
-    external: true,
-  })),
-])
+const visibleFilterTabs = computed(() => canManageAgents.value && activeFilter.value !== 'teams'
+  ? filterTabs
+  : filterTabs.filter(tab => tab.value === 'all' || tab.value === 'teams'))
 
-const defaultForm = (): Partial<Agent> & { name: string; defaultThinkingLevel: string | null; acpEndpointName?: string } => ({
+const defaultForm = (): Partial<Agent> & { name: string; defaultThinkingLevel: string | null } => ({
   name: '',
   description: '',
   agentType: 'react',
@@ -1416,7 +1406,7 @@ function defaultTeamRole(agent?: Agent): string {
 }
 
 const filteredAgents = computed(() => {
-  let list = agents.value
+  let list = canManageAgents.value ? agents.value : agents.value.filter(agent => agent.enabled)
   if (searchText.value) {
     const q = searchText.value.toLowerCase()
     list = list.filter(a =>
@@ -1442,7 +1432,7 @@ const filteredAgents = computed(() => {
 
 // Roster ↔ Live view switch — admin only. The running/stuck counts feed the
 // segmented control's pulse + badge so you know whether Live is worth a look.
-const isAdminRole = computed(() => (localStorage.getItem('role') || 'user') === 'admin')
+const isAdminRole = computed(() => canManageAgents.value && (localStorage.getItem('role') || 'user') === 'admin')
 type AgentView = AgentsView
 const view = ref<AgentView>(
   isAdminRole.value && (route.query.view === 'live' || route.query.view === 'plans')
@@ -1507,7 +1497,7 @@ watch(view, () => applyViewLoadPlan())
 function applyViewLoadPlan() {
   const plan = planAgentsPageLoads({ view: view.value, isAdmin: isAdminRole.value })
   if (plan.loadRoster) ensureAgentsLoaded()
-  if (plan.loadAgentFormLookups && !dshDiagnosticsLoaded) loadDshDiagnostics()
+  if (canManageAgents.value && plan.loadAgentFormLookups && !dshDiagnosticsLoaded) loadDshDiagnostics()
   if (plan.pollLiveBadge) startLiveBadgePolling()
   else stopLiveBadgePolling()
 }
