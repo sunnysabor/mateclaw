@@ -107,7 +107,15 @@ In team chat the lead lists the planned task titles in `start_run.plannedSubject
 
 Select **Assign** on the chat progress card to see the roles and responsibilities for this run. A workspace administrator can choose a team member, bring in an available workspace employee, or hire someone for the open role. Filling the last role resumes the run. If dispatch requires a separate decision, select **Confirm dispatch** on the card.
 
-If a member fails or times out, the progress card shows the member, task, and reason. A workspace administrator can select **Retry this task** or enter the missing information and select **Resume with information**. The member receives the original assignment with the additional information. Completed contributions remain available alongside the updated conclusion in the team’s task history.
+If a member fails or times out, the progress card shows the member, task, and reason. A workspace administrator can select **Retry this task** or enter the missing information and select **Resume with information**. The member receives the original assignment with the additional information. Completed contributions remain available alongside the updated conclusion in the team’s task history. After a refresh, or when you select **Return to task conversation** in task history, the card shows which members have finished, which assignments are retrying, and whether anyone needs to act.
+
+The team entry lists assignments needing attention, retries in progress, and the latest completed conclusion. Select an entry to focus its progress card in the original conversation. Task history provides the same shortcut for earlier runs.
+
+Workspace administrators can select an interrupted assignment on the team roster, in the history list, or in a record’s detail view. Leave the input empty to retry that assignment, or supply the missing information and resume. Both views update automatically and retain the results of completed members.
+
+For an open role, select the assignment to inspect its duties and the division of work. Assign an existing employee or create one for the role. Work continues when all roles are filled and any requested dispatch confirmation has been given. The roster and task history both reflect the change.
+
+While a member is waiting for model capacity, the roster, task history, and conversation progress card show “Waiting for model” and indicate that no action is needed. The first queue timeout automatically retries that assignment once within its dispatch budget. All three views show the retry count and cause. If the retry also times out, the assignment waits for you to retry it. Completed assignments keep their results.
 
 ---
 

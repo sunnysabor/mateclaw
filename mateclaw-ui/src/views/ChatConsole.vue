@@ -134,7 +134,9 @@
         :subtitle="blockingPrompt ? modelPromptText.desc : $t('chat.subtitle')"
         :suggestions="blockingPrompt ? [] : suggestions"
         :team-runs="teamRuns"
-        :expanded-team-run-id="teamRunRouteQuery.teamRunId || null"
+        :team-member-names="teamMemberNames"
+        :focus-run-id="teamRunRouteQuery.historyRunId"
+        :expanded-team-run-id="teamRunRouteQuery.historyRunId || teamRunRouteQuery.teamRunId || null"
         :selected-team-task-id="teamRunRouteQuery.taskId || null"
         :team-runs-has-more="Boolean(teamRunsNextCursor)"
         :team-runs-loading-more="teamRunsLoadingMore"
@@ -922,7 +924,7 @@ const metadataWorkerRunId = computed(() => {
   }
   return undefined
 })
-const linkedTeamRunId = computed(() => teamRunRouteQuery.value.teamRunId ?? metadataWorkerRunId.value)
+const linkedTeamRunId = computed(() => teamRunRouteQuery.value.historyRunId ?? teamRunRouteQuery.value.teamRunId ?? metadataWorkerRunId.value)
 const currentConversationKind = computed(() => conversations.value
   .find(conversation => conversation.conversationId === currentConversationId.value)?.conversationKind)
 const workerRouteHint = computed(() => Boolean(
@@ -1496,6 +1498,11 @@ const currentWorkspaceId = computed(() => workspaceStore.currentWorkspaceId ?? '
 const requestedTeamId = computed(() => route.path === '/chat' && !teamRunRouteQuery.value.taskId
   ? teamRunRouteQuery.value.teamId : undefined)
 const { team: chatTeam, members: chatTeamMembers, coordinatorMode: chatTeamCoordinator } = useChatTeam(selectedAgentId, currentWorkspaceId, computed(() => workerConversationReadOnly.value || !!workerRunContext.value), requestedTeamId)
+const teamMemberNames = computed(() => {
+  const names = new Map(agents.value.map(agent => [String(agent.id), agent.name]))
+  for (const member of chatTeamMembers.value) names.set(member.agentId, member.name)
+  return names
+})
 const teamEntryUnavailable = computed(() => !!requestedTeamId.value
   && (chatTeam.value?.id !== requestedTeamId.value || chatTeam.value?.status !== 'active'))
 const {

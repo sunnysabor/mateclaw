@@ -2,18 +2,21 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowDown } from '@element-plus/icons-vue'
-import { teamRunApi, type TeamRun, type TeamRunTask } from '@/api'
+import type { TeamRun, TeamRunTask } from '@/api'
 import { getActivePinia } from 'pinia'
 import { useWorkspaceStore } from '@/stores/useWorkspaceStore'
+import TeamMemberActivity from './TeamMemberActivity.vue'
 import TeamRunDeliverySummary from './TeamRunDeliverySummary.vue'
 import TeamRunProgress from './TeamRunProgress.vue'
 import TeamRunRecovery from './TeamRunRecovery.vue'
+import TeamRunConfirm from './TeamRunConfirm.vue'
 import TeamRunStaffing from './TeamRunStaffing.vue'
 import TeamRunStatus from './TeamRunStatus.vue'
 import type { TeamRunRoute } from './teamRunPresentation'
 
 const props = withDefaults(defineProps<{
   run: TeamRun
+  memberNames?: ReadonlyMap<string, string>
   expanded?: boolean
   canCancel?: boolean
   selectedTaskId?: string | null
@@ -37,24 +40,21 @@ const gaps = computed(() => props.run.attentionItems?.filter(item => item.type =
 const hints = computed(() => props.run.attentionItems?.filter(item =>
   ['approval', 'review', 'replay_uncertain'].includes(item.type) || (!canStaff.value && item.type === 'missing_assignee')))
 const interrupted = computed(() => (props.run.tasks || []).filter(task => ['failed', 'stale'].includes(task.status)))
-const confirming = ref(false)
-const confirmFailed = ref(false)
+const contributions = computed(() => props.run.contributions || [])
+const showRecoveryProgress = computed(() => interrupted.value.length > 0 || contributions.value.some(item => item.recovered))
+const needsAction = computed(() => !['cancelled', 'completed'].includes(props.run.status) &&
+  (interrupted.value.length > 0 || props.run.attentionItems?.some(item => item.severity === 'action')))
+const progressRows = computed(() => contributions.value.filter(item => !['failed', 'stale'].includes(item.status)).map(item => ({
+  id: item.taskId,
+  subject: item.subject,
+  name: props.memberNames?.get(item.agentId) || item.subject,
+  label: item.recovered && item.status === 'in_progress' ? 'teamRuns.recovery.retrying'
+    : item.recovered && item.status === 'pending' ? 'teamRuns.recovery.queued'
+    : `teams.status.${item.status}`,
+})))
 const confirmedId = ref('')
 const question = computed(() => props.run.attentionItems?.find(item => item.type === 'dispatch_confirmation'))
 const mayConfirm = computed(() => question.value && canStaff.value)
-async function confirmDispatch() {
-  if (confirming.value) return
-  confirming.value = true
-  confirmFailed.value = false
-  try {
-    await teamRunApi.confirmDispatch(props.run.id)
-    confirmedId.value = props.run.id
-  } catch {
-    confirmFailed.value = true
-  } finally {
-    confirming.value = false
-  }
-}
 const isExpanded = ref(props.expanded)
 const outcomePreview = computed(() => {
   const text = (props.run.finalSummary || '')
@@ -114,15 +114,22 @@ function toggle() {
         <el-icon class="run-card__arrow" :class="{ 'is-expanded': isExpanded }" :size="15"><ArrowDown /></el-icon>
       </span>
     </button>
+    <div v-if="run.entry?.memberActivity?.length" class="member-activity-list">
+      <TeamMemberActivity :team-id="run.teamId" :rows="run.entry.memberActivity" :names="memberNames" :can-act="canStaff" />
+    </div>
+    <section v-if="showRecoveryProgress" class="recovery-progress" data-recovery-progress :aria-label="t('teamRuns.recovery.progress')">
+      <strong>{{ t(needsAction ? (canStaff ? 'teamRuns.recovery.action' : 'teamRuns.recovery.adminAction') : 'teamRuns.recovery.noAction') }}</strong>
+      <div v-for="row in progressRows" :key="row.id" :title="row.subject">
+        <span>{{ row.name }}</span><span>{{ t(row.label) }}</span>
+      </div>
+    </section>
     <TeamRunRecovery v-for="task in interrupted" :key="[run.id, task.id, task.status, task.updateTime].join('/')"
       :task="task" :can-recover="canStaff && !['completed', 'cancelled', 'planning'].includes(run.status)" />
     <template v-if="canStaff">
       <TeamRunStaffing v-for="gap in gaps" :key="run.id + gap.id" :run-id="run.id" :subject="gap.message" />
     </template>
-    <button v-if="mayConfirm && confirmedId !== run.id" type="button" class="btn-secondary" :disabled="confirming" @click="confirmDispatch">
-      {{ t('teamRuns.confirmDispatch') }}
-    </button>
-    <span v-if="confirmFailed" role="alert">{{ t('teamRuns.retryLoad') }}</span>
+    <TeamRunConfirm v-if="mayConfirm && confirmedId !== run.id" :key="run.id" :run-id="run.id"
+      @refresh="applied => { if (applied) confirmedId = run.id }" />
     <TeamRunDeliverySummary
       v-if="isExpanded"
       :id="`team-run-detail-${run.id}`"
@@ -132,6 +139,7 @@ function toggle() {
 </template>
 
 <style scoped>
+.member-activity-list { padding: 6px 14px; }
 .run-card {
   width: 100%;
   overflow: hidden;
@@ -144,6 +152,9 @@ function toggle() {
 .run-card.is-running, .run-card.is-finalizing, .run-card.is-completed { border-left-color: #1b8f68; }
 .run-card.is-awaiting_review, .run-card.is-partial { border-left-color: #b96c08; }
 .run-card.is-failed { border-left-color: #c13d3d; }
+.recovery-progress { display: grid; gap: 4px; padding: 9px 14px; border-top: 1px solid var(--mc-border); font-size: 12px; }
+.recovery-progress div { display: flex; align-items: baseline; gap: 12px; color: var(--mc-text-secondary); }
+.recovery-progress div span:first-child { overflow-wrap: anywhere; }
 .run-card__toggle { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; min-height: 76px; padding: 12px 14px; border: 0; background: transparent; color: inherit; cursor: pointer; text-align: left; letter-spacing: 0; }
 .run-card__toggle:hover { background: rgba(71, 85, 105, 0.035); }
 .run-card__toggle:focus-visible { outline: 2px solid #1b8f68; outline-offset: -2px; }
