@@ -9,6 +9,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
+import vip.mate.common.net.FalQueueUrls;
 import vip.mate.system.model.SystemSettingsDTO;
 import vip.mate.task.AsyncTaskService.TaskPollResult;
 import vip.mate.tool.video.*;
@@ -31,8 +32,12 @@ public class FalVideoProvider implements VideoGenerationProvider {
     private final ObjectMapper objectMapper;
 
     private static final String BASE_URL = "https://queue.fal.run";
-    private static final String STATUS_URL = "https://queue.fal.run";
     private static final String DEFAULT_MODEL = "fal-ai/kling-video/v1.6/pro/text-to-video";
+
+    /** Package-private so tests can point it at a local server. */
+    String requestUrl(String model, String requestId) {
+        return FalQueueUrls.request(model, requestId);
+    }
 
     @Override
     public String id() {
@@ -139,8 +144,8 @@ public class FalVideoProvider implements VideoGenerationProvider {
         String requestId = parts[1];
 
         try {
-            HttpResponse response = HttpRequest.get(
-                            STATUS_URL + "/" + model + "/requests/" + requestId + "/status")
+            String requestUrl = requestUrl(model, requestId);
+            HttpResponse response = HttpRequest.get(requestUrl + "/status")
                     .header("Authorization", "Key " + apiKey)
                     .timeout(15_000)
                     .execute();
@@ -150,14 +155,23 @@ public class FalVideoProvider implements VideoGenerationProvider {
 
             return switch (status) {
                 case "COMPLETED" -> {
+                    // A failed request also ends as COMPLETED, with an error beside it
+                    if (result.hasNonNull("error")) {
+                        yield TaskPollResult.failed(result.get("error").asText());
+                    }
                     // 完成后需要再获取结果
-                    HttpResponse resultResponse = HttpRequest.get(
-                                    STATUS_URL + "/" + model + "/requests/" + requestId)
+                    HttpResponse resultResponse = HttpRequest.get(requestUrl)
                             .header("Authorization", "Key " + apiKey)
                             .timeout(15_000)
                             .execute();
+                    int httpStatus = resultResponse.getStatus();
+                    if (httpStatus == 408 || httpStatus == 429 || httpStatus >= 500) yield null;
+                    if (!resultResponse.isOk()) yield TaskPollResult.failed("fal result HTTP " + httpStatus);
                     JsonNode resultBody = objectMapper.readTree(resultResponse.body());
                     String videoUrl = extractVideoUrl(resultBody);
+                    if (videoUrl == null || videoUrl.isBlank()) {
+                        yield TaskPollResult.failed("fal result is missing the video URL");
+                    }
                     yield TaskPollResult.succeeded(videoUrl, null, resultBody.toString());
                 }
                 case "FAILED" -> TaskPollResult.failed(
@@ -179,15 +193,15 @@ public class FalVideoProvider implements VideoGenerationProvider {
         // fal.ai 通常返回 video.url 或 video[0].url
         JsonNode video = resultBody.path("video");
         if (video.has("url")) {
-            return video.get("url").asText();
+            return video.get("url").textValue();
         }
         if (video.isArray() && !video.isEmpty()) {
-            return video.get(0).path("url").asText(null);
+            return video.get(0).path("url").textValue();
         }
         // 有些模型用 output.video
         JsonNode output = resultBody.path("output");
         if (output.has("video")) {
-            return output.path("video").path("url").asText(null);
+            return output.path("video").path("url").textValue();
         }
         return null;
     }
